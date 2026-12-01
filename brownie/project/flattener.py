@@ -34,7 +34,7 @@ class Flattener:
 
         self.traverse(primary_source_fp)
 
-        license_search = _LICENSE_PATTERN_SEARCH(self.path_to_name(primary_source_fp))
+        license_search = _LICENSE_PATTERN_SEARCH(self.sources[self.contract_file])
         self.license: Final = license_search.group(1) if license_search else "NONE"
 
     @classmethod
