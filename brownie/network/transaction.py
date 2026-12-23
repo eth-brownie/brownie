@@ -178,6 +178,7 @@ class TransactionReceipt:
         # internal attributes
         self._call_cost = 0
         self._trace_exc: Exception | None = None
+        self._receipt_exc: RPCRequestError | None = None
         self._trace_origin: str | None = None
         self._raw_trace: list | None = None
         self._trace: list | None = None
@@ -237,6 +238,8 @@ class TransactionReceipt:
         confirm_thread.start()
         if is_blocking and (required_confs > 0 or tx.get("blockNumber")):
             confirm_thread.join()
+            if self._receipt_exc is not None:
+                raise self._receipt_exc
 
     def __repr__(self) -> str:
         color_str = {-2: "dark white", -1: "bright yellow", 0: "bright red", 1: ""}[self.status]
@@ -413,6 +416,8 @@ class TransactionReceipt:
         )
 
     def wait(self, required_confs: int) -> None:
+        if self._receipt_exc is not None:
+            raise self._receipt_exc
         if required_confs < 1:
             return
         if self.confirmations > required_confs:
@@ -438,6 +443,8 @@ class TransactionReceipt:
                 time.sleep(1)
 
         self._await_confirmation(tx["blockNumber"], required_confs)
+        if self._receipt_exc is not None:
+            raise self._receipt_exc
 
     def _raise_if_reverted(self, exc: Any) -> None:
         if self.status or CONFIG.mode == "console":
@@ -546,7 +553,12 @@ class TransactionReceipt:
             if remaining_confs > 0:
                 time.sleep(1)
 
-        self._set_from_receipt(receipt)
+        try:
+            self._set_from_receipt(receipt)
+        except RPCRequestError as exc:
+            self._receipt_exc = exc
+            self._confirmed.set()
+            return
         try:
             # if coverage evaluation is active, evaluate the trace
             if (
@@ -600,7 +612,7 @@ class TransactionReceipt:
         self.txindex = receipt["transactionIndex"]
         self.gas_used = receipt["gasUsed"]
         self.logs = receipt["logs"]
-        self.status = Status(receipt["status"])
+        self.status = self._get_receipt_status(receipt)
         if "effectiveGasPrice" in receipt:
             self.gas_price = receipt["effectiveGasPrice"]
 
@@ -616,6 +628,107 @@ class TransactionReceipt:
 
         if self.fn_name:
             state.TxHistory()._gas(self._full_name(), receipt["gasUsed"], self.status == Status(1))
+
+    def _get_receipt_status(self, receipt: TxReceipt) -> Status:
+        if "status" in receipt:
+            return Status(receipt["status"])
+        if not receipt.get("root"):
+            raise RPCRequestError("Transaction receipt has neither status nor a pre-Byzantium root")
+
+        # A pre-Byzantium state root does not indicate success or failure.
+        # Even gasUsed == gas can describe a successful transfer, so replay it.
+        try:
+            response = web3.provider.make_request(
+                "debug_traceTransaction",
+                (
+                    self.txid,
+                    {"disableStorage": True, "disableStack": True, "enableMemory": False},
+                ),
+            )
+        except Exception as exc:
+            # HTTP, IPC, and WebSocket providers use different exception types.
+            raise RPCRequestError(
+                "Cannot determine pre-Byzantium transaction status: "
+                "debug_traceTransaction failed"
+            ) from exc
+        result = response.get("result")
+        if (
+            "error" not in response
+            and isinstance(result, dict)
+            and isinstance(result.get("failed"), bool)
+        ):
+            return Status.Reverted if result["failed"] else Status.Confirmed
+
+        status = self._status_from_transaction_trace(receipt)
+        if status is not None:
+            return status
+        detail = (
+            f"debug_traceTransaction returned {response['error']}"
+            if "error" in response
+            else "debug_traceTransaction did not return a boolean failed flag"
+        )
+        raise RPCRequestError(f"Cannot determine pre-Byzantium transaction status: {detail}")
+
+    def _status_from_transaction_trace(self, receipt: TxReceipt) -> Status | None:
+        if not receipt.get("blockHash"):
+            return None
+        try:
+            response = web3.provider.make_request("trace_transaction", (self.txid,))
+        except Exception:
+            return None
+        traces = response.get("result")
+        if "error" in response or not isinstance(traces, list):
+            return None
+
+        roots = [
+            frame for frame in traces if isinstance(frame, dict) and frame.get("traceAddress") == []
+        ]
+        if len(roots) != 1:
+            return None
+        root = roots[0]
+        block_hash = root.get("blockHash")
+        tx_hash = root.get("transactionHash")
+        if (
+            not isinstance(block_hash, str)
+            or block_hash.lower() != hexbytes_to_hexstring(HexBytes(receipt["blockHash"])).lower()
+            or not isinstance(tx_hash, str)
+            or tx_hash.lower() != self.txid.lower()
+            or type(root.get("blockNumber")) is not int
+            or root["blockNumber"] != receipt["blockNumber"]
+            or type(root.get("transactionPosition")) is not int
+            or root["transactionPosition"] != receipt["transactionIndex"]
+        ):
+            return None
+
+        action = root.get("action")
+        kind = "create" if self.receiver is None else "call"
+        if root.get("type") != kind or not isinstance(action, dict):
+            return None
+        if kind == "call" and action.get("callType") != "call":
+            return None
+
+        result = root.get("result")
+        if "error" in root:
+            error = root["error"]
+            return Status.Reverted if isinstance(error, str) and error and result is None else None
+        if not isinstance(result, dict):
+            return None
+        output = result.get("code" if kind == "create" else "output")
+        if not isinstance(output, str) or not regex_compile(r"0x(?:[0-9a-fA-F]{2})*").fullmatch(
+            output
+        ):
+            return None
+        if kind == "call":
+            return Status.Confirmed
+        address = result.get("address")
+        created = receipt.get("contractAddress")
+        if (
+            isinstance(address, str)
+            and isinstance(created, str)
+            and address.lower() == created.lower()
+        ):
+            return Status.Confirmed
+        return None
 
     def _confirm_output(self) -> str:
         status = ""

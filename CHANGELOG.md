@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased](https://github.com/eth-brownie/brownie)
 
+### Fixed
+- Resolve the execution status of pre-Byzantium receipts that only contain a state root.
+
 ## [1.22.2](https://github.com/eth-brownie/brownie/tree/v1.22.2) - 2026-06-21
 
 ### Added

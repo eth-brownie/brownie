@@ -2745,6 +2745,12 @@ TransactionReceipt Attributes
         >>> tx.status
         1
 
+    For pre-Byzantium receipts that contain ``root`` instead of ``status``,
+    Brownie uses the ``failed`` flag from ``debug_traceTransaction`` when
+    available. For a JSON-RPC error or a missing flag, Brownie checks the root
+    frame from ``trace_transaction`` against the transaction and receipt.
+    If the execution result is unavailable, Brownie raises ``RPCRequestError``.
+
 .. py:attribute:: TransactionReceipt.timestamp
 
     The timestamp of the block that this transaction was included in.
