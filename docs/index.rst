@@ -21,6 +21,6 @@ Features
 
 * Full support for `Solidity <https://github.com/ethereum/solidity>`_ and `Vyper <https://github.com/vyperlang/vyper>`_
 * Contract testing via `pytest <https://github.com/pytest-dev/pytest>`_, including trace-based coverage evaluation
-* Property-based and stateful testing via `hypothesis <https://github.com/HypothesisWorks/hypothesis/tree/master/hypothesis-python>`_
+* Property-based and stateful testing via `hypothesis <https://github.com/HypothesisWorks/hypothesis/tree/master/hypothesis>`_
 * Powerful debugging tools, including python-style tracebacks and custom error strings
 * Built-in console for quick project interaction
